@@ -23,6 +23,7 @@ import {
   type StreamPlayback,
   appGainOf,
   sourceGain,
+  clampPlaybackRate,
 } from "./stream.js";
 import { parseWav, type WavPcm } from "./wav.js";
 import type { Device, HapbeatOptions, Transport } from "./types.js";
@@ -37,11 +38,13 @@ class PendingStreamPlayback implements StreamPlayback {
   private _gain: number;
   private _pan: number;
   private _loop: boolean;
+  private _playbackRate: number;
 
-  constructor(gain: number, pan: number, loop: boolean, private readonly onStop: () => void) {
+  constructor(gain: number, pan: number, loop: boolean, playbackRate: number, private readonly onStop: () => void) {
     this._gain = appGainOf(gain);
     this._pan = clampPan(pan);
     this._loop = loop;
+    this._playbackRate = clampPlaybackRate(playbackRate);
   }
 
   get status() { return this.stopped ? "Stopped" as const : this.inner?.status ?? "Deferred"; }
@@ -56,6 +59,11 @@ class PendingStreamPlayback implements StreamPlayback {
   set pan(value: number) {
     this._pan = clampPan(value);
     if (this.inner) this.inner.pan = this._pan;
+  }
+  get playbackRate() { return this.inner?.playbackRate ?? this._playbackRate; }
+  set playbackRate(value: number) {
+    this._playbackRate = clampPlaybackRate(value);
+    if (this.inner) this.inner.playbackRate = this._playbackRate;
   }
   get loop() { return this.inner?.loop ?? this._loop; }
   set loop(value: boolean) {
@@ -76,6 +84,7 @@ class PendingStreamPlayback implements StreamPlayback {
     }
     playback.gain = this._gain;
     playback.pan = this._pan;
+    playback.playbackRate = this._playbackRate;
     playback.loop = this._loop;
     this.inner = playback;
   }
@@ -94,6 +103,8 @@ export interface ClipPlayOpts {
   gain?: number;
   /** Left/right balance: -1 = left only, 0 = centre (default), +1 = right only. */
   pan?: number;
+  /** Playback rate, 0.25..4 (default 1; clamped): frequency and length change together. */
+  playbackRate?: number;
   /** Repeat until stopped. Default false. */
   loop?: boolean;
   /** Device-addressing target; default = the Hapbeat's `defaultTarget`. */
@@ -126,6 +137,12 @@ export interface PlayOpts {
    * Fire events apply it on-device; clip events apply it in the endpoint mixer.
    */
   pan?: number;
+  /**
+   * Playback rate of a clip event, 0.25..4 (default 1; clamped): frequency
+   * and length change together (2 = twice the frequency, half the length).
+   * A fire event's installed clip ignores it.
+   */
+  playbackRate?: number;
 }
 
 export class Hapbeat {
@@ -188,6 +205,7 @@ export class Hapbeat {
       channels?: number;
       gain?: number;
       pan?: number;
+      playbackRate?: number;
       loop?: boolean;
       target?: string;
     } = {},
@@ -197,6 +215,7 @@ export class Hapbeat {
       channels: opts.channels ?? 1,
       gain: appGainOf(opts.gain),
       pan: opts.pan ?? 0,
+      playbackRate: opts.playbackRate,
       loop: opts.loop ?? false,
       target: opts.target ?? this.defaultTarget,
     });
@@ -247,6 +266,7 @@ export class Hapbeat {
       channels: wav.channels,
       gain: opts.gain,
       pan: opts.pan,
+      playbackRate: opts.playbackRate,
       loop: opts.loop,
       target: opts.target,
     });
@@ -289,6 +309,7 @@ export class Hapbeat {
     const clipGain = def.clipGain ?? 1.0;
     const target = opts.target ?? this.defaultTarget;
     const pan = opts.pan ?? 0;
+    const playbackRate = clampPlaybackRate(opts.playbackRate);
     const cached = this.clipCache.get(eventId);
     if (cached) {
       return this.streamHub.playPcm(cached.data, {
@@ -297,6 +318,7 @@ export class Hapbeat {
         gain,
         clipGain,
         pan,
+        playbackRate,
         loop: def.loop,
         target,
         key: eventId,
@@ -304,7 +326,7 @@ export class Hapbeat {
     }
     // First play: load + decode asynchronously, then stream (cache for next time).
     let pending: PendingClipPlay;
-    const playback = new PendingStreamPlayback(gain, pan, def.loop, () => {
+    const playback = new PendingStreamPlayback(gain, pan, def.loop, playbackRate, () => {
       pending.cancelled = true;
     });
     pending = { eventId, target, cancelled: false, playback };
@@ -318,6 +340,7 @@ export class Hapbeat {
         gain: pending.playback.gain,
         clipGain,
         pan: pending.playback.pan,
+        playbackRate: pending.playback.playbackRate,
         loop: pending.playback.loop,
         target,
         key: eventId,

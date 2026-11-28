@@ -4,6 +4,12 @@
 形式は [Keep a Changelog](https://keepachangelog.com/) に、バージョン付けは
 [Semantic Versioning](https://semver.org/) に従います。
 
+## [Unreleased]
+
+### 追加（Added）
+- 再生速度（DEC-113、contracts `sdk-multi-stream.md` §5.11）: `StreamPlayback.playbackRate`（0.25〜4、既定 1、範囲の外は収める）と、`play()`（clip の event だけ）・`playStream()`・`streamPcm()`・`playClipUrl()`・`playClipFile()`・`StreamHub.playPcm()` の `playbackRate`。mixer は source の読み位置を小数で持ち、出力 1 frame ごとに rate だけ進め、隣り合う 2 frame を線形補間して読む。周波数と長さが一緒に変わる。再生中の変更は次の mix block から効き、読み位置は飛ばない。loop は末尾と先頭の間も補間し、有限の source は最後の frame の先を補間しない。live の source（`openStream()`）には効かない。rate 1 の出力は前と bit 単位で同じ。
+- 差し替え（re-splice）で戻す位置を、送った block ごとに各 source を進めた量で数える（再生速度があると「block 数 × block 長」では合わないため）。
+
 ## [1.0.0] - 2026-11-06
 
 1.x の通信の規則（DEC-096）に対応しました。対応する contracts: hapbeat-contracts

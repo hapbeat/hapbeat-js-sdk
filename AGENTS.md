@@ -121,7 +121,7 @@ discover(timeoutMs?: number /* = 1500 */): Promise<Device[]>
 devices(): Device[]                      // known devices now, no PING
 streamEndpoints(): StreamEndpointInfo[]  // per-device stream class and lease
 reacquireStreamOwnership(): boolean      // retake devices another app superseded (Node/RN)
-streamPcm(pcm: Uint8Array, opts?: { sampleRate?: number; channels?: number; gain?: number; pan?: number; loop?: boolean; target?: string }): StreamPlayback
+streamPcm(pcm: Uint8Array, opts?: { sampleRate?: number; channels?: number; gain?: number; pan?: number; playbackRate?: number; loop?: boolean; target?: string }): StreamPlayback
 openStream(opts?: { sampleRate?: number; channels?: number; gain?: number; pan?: number; target?: string }): LiveStreamHandle
 preloadClips(): Promise<void>
 connect(): Promise<this>   // connect() already calls this for you
@@ -134,7 +134,7 @@ interface StreamPlayback {
   readonly id: string; readonly status: PlaybackStatus;
   readonly deferredReason?: "NoResolvedEndpoint" | "UnknownClass" | "LeaseUnavailable" | "Superseded";
   readonly lostReason?: string;   // last reason a device was lost for good
-  gain: number; pan: number; loop: boolean; stop(): void;
+  gain: number; pan: number; playbackRate: number; loop: boolean; stop(): void;
 }
 interface StreamEndpointInfo {
   ip: string; address: string;
@@ -147,9 +147,11 @@ interface LiveStreamHandle extends StreamPlayback {
 ```
 
 ```ts
-interface PlayOpts { gain?: number; target?: string; targetTimeUs?: number; pan?: number; }
+interface PlayOpts { gain?: number; target?: string; targetTimeUs?: number; pan?: number; playbackRate?: number; }
 // pan: -1 = left only, 0 = centre (default), +1 = right only.
 // Fire events apply it on-device; streamed sources apply it in the endpoint mixer.
+// playbackRate: 0.25..4 (default 1, clamped), clip events only; frequency and length
+// change together (2 = twice the frequency, half the length). Not for live sources.
 interface Device {
   ip: string; name?: string; address?: string; firmwareVersion?: string; lastSeen: number;
   streamClass?: "gen1" | "gen2" | "unknown"; leaseState?: "valid" | "unavailable" | "superseded" | "none";
@@ -216,8 +218,10 @@ target resolution, normalization, mixing, pacing and endpoint wire sessions:
 
 Sources for the same exact device endpoint are mixed into one canonical 16 kHz
 stereo PCM16 wire session. Different endpoints have independent sessions and
-cursors. A source handle owns gain/pan/loop/status and `stop()` affects only that
-source. Empty sessions linger for at least 300 ms so rapid cues reuse the session
+cursors. A source handle owns gain/pan/playbackRate/loop/status and `stop()` affects only that
+source. `playbackRate` reads the source at a fractional position with linear
+interpolation (bit-identical to a plain copy at 1); a change applies from the next
+mix block without a position jump (contracts sdk-multi-stream.md §5.11). Empty sessions linger for at least 300 ms so rapid cues reuse the session
 without an unsafe `STREAM_END` → `STREAM_BEGIN` pair.
 
 ## Discovery & targeting

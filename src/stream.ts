@@ -36,6 +36,14 @@ const LIMIT_THRESHOLD = 32768;
 const LIMIT_TARGET = 0.9 * FULL_SCALE;
 const LIMIT_KNEE = 0.95 * FULL_SCALE;
 const LIMIT_RELEASE_PER_CHUNK = 0.05;
+// Playback rate (sdk-multi-stream.md §5.11): a finite / loop source is read at
+// a fractional position that advances by the rate per output frame, with
+// linear interpolation. Outside values are clamped.
+export const MIN_PLAYBACK_RATE = 0.25;
+export const MAX_PLAYBACK_RATE = 4;
+// DATA blocks remembered per session for a re-splice: more than can still be
+// queued on a device.
+const HISTORY_BLOCKS = 128;
 
 export type PlaybackStatus = "Deferred" | "Active" | "Stopped";
 /**
@@ -149,6 +157,14 @@ export interface StreamPlayback {
    */
   gain: number;
   pan: number;
+  /**
+   * Playback rate (0.25..4, default 1; outside values are clamped). Frequency
+   * and length change together: 2 = twice the frequency, half the length. A
+   * change takes effect from the next mix block and the read position carries
+   * on without a jump (contracts sdk-multi-stream.md §5.11). A live source
+   * (openStream) is not resampled.
+   */
+  playbackRate: number;
   loop: boolean;
   stop(): void;
 }
@@ -168,6 +184,8 @@ export interface StreamPlayOptions {
   /** Material strength (the kit manifest `clip_gain`, 0..1; default 1 = no kit). */
   clipGain?: number;
   pan?: number;
+  /** Playback rate, 0.25..4 (default 1; clamped). Not applied to a live source. */
+  playbackRate?: number;
   loop?: boolean;
   target?: string;
   key?: string;
@@ -190,6 +208,8 @@ interface Source {
   /** Effective PCM scale: clamp(clipGain × app gain, 0, 1). */
   gain: number;
   pan: number;
+  /** Playback rate (§5.11); finite sources only. */
+  rate: number;
   loop: boolean;
   key?: string;
   playback: PlaybackHandle;
@@ -210,6 +230,11 @@ interface EndpointSession {
   endpoint: StreamEndpoint;
   /** Sink wire state returned by streamBeginEndpoint. */
   wire: unknown;
+  /**
+   * Read position per source in source frames (fractional while its playback
+   * rate is not 1). A negative value counts output frames of silence before
+   * the source starts (re-splice).
+   */
   cursors: Map<string, number>;
   /** framesSent when each source joined (re-splice needs to know who started inside the queue). */
   joined: Map<string, number>;
@@ -223,6 +248,18 @@ interface EndpointSession {
   /** Wall clock of the last DATA (or of the BEGIN, before any DATA). */
   lastDataAt: number;
   emptySince?: number;
+  /**
+   * Recent DATA blocks: first output frame, frames, and each finite source's
+   * read position at the block start and rate. A re-splice rewinds a source by
+   * what these blocks advanced it, not by block count × block length.
+   */
+  history: MixBlock[];
+}
+
+interface MixBlock {
+  start: number;
+  frames: number;
+  starts: Map<string, [number, number]>;
 }
 
 /** What a replaced session leaves for the next one on the same endpoint. */
@@ -240,6 +277,7 @@ class PlaybackHandle implements StreamPlayback {
   private _gain: number;
   private _pan: number;
   private _loop: boolean;
+  private _playbackRate: number;
 
   constructor(
     protected readonly hub: StreamHub,
@@ -248,10 +286,12 @@ class PlaybackHandle implements StreamPlayback {
     private readonly clipGain: number,
     pan: number,
     loop: boolean,
+    playbackRate = 1,
   ) {
     this._gain = gain;
     this._pan = pan;
     this._loop = loop;
+    this._playbackRate = playbackRate;
   }
 
   get status(): PlaybackStatus { return this._status; }
@@ -266,6 +306,11 @@ class PlaybackHandle implements StreamPlayback {
   set pan(value: number) {
     this._pan = clamp(value, -1, 1);
     this.hub.setSourceProperty(this.id, "pan", this._pan);
+  }
+  get playbackRate(): number { return this._playbackRate; }
+  set playbackRate(value: number) {
+    this._playbackRate = clampPlaybackRate(value);
+    this.hub.setSourceProperty(this.id, "rate", this._playbackRate);
   }
   get loop(): boolean { return this._loop; }
   set loop(value: boolean) {
@@ -415,7 +460,7 @@ export class StreamHub {
     this.schedule(0);
   }
 
-  setSourceProperty(id: string, property: "gain" | "pan" | "loop", value: number | boolean): void {
+  setSourceProperty(id: string, property: "gain" | "pan" | "rate" | "loop", value: number | boolean): void {
     const source = this.sources.get(id);
     if (!source) return;
     (source as unknown as Record<string, number | boolean>)[property] = value;
@@ -455,9 +500,10 @@ export class StreamHub {
     const clipGain = clampClipGain(opts.clipGain);
     const pan = clamp(opts.pan ?? 0, -1, 1);
     const loop = forceNoLoop ? false : Boolean(opts.loop);
-    const playback = new PlaybackHandle(this, id, appGain, clipGain, pan, loop);
+    const rate = clampPlaybackRate(opts.playbackRate);
+    const playback = new PlaybackHandle(this, id, appGain, clipGain, pan, loop, rate);
     return {
-      id, kind, samples, target: opts.target ?? "", gain: sourceGain(clipGain, appGain), pan, loop, key: opts.key,
+      id, kind, samples, target: opts.target ?? "", gain: sourceGain(clipGain, appGain), pan, rate, loop, key: opts.key,
       playback, completedEndpoints: new Set(), guardedEndpoints: new Set(), stoppedEndpoints: new Set(),
       played: false, baseFrame: 0, nextFrame: samples.length / STREAM_CHANNELS, inputSampleRate: sampleRate,
       inputChannels: channels,
@@ -605,7 +651,7 @@ export class StreamHub {
     if (wire === false) return false;
     const session: EndpointSession = {
       endpoint, wire, cursors: new Map(), joined: new Map(), gains: new Map(), limit: 1,
-      offset: 0, startedAt: now, framesSent: 0, lastDataAt: now,
+      offset: 0, startedAt: now, framesSent: 0, lastDataAt: now, history: [],
     };
     const parked = this.parked.get(key);
     this.parked.delete(key);
@@ -662,6 +708,7 @@ export class StreamHub {
         continue;
       }
       session.wire = wire;
+      const position = session.framesSent - rewind;
       for (const [sourceId, cursor] of session.cursors) {
         if (sourceId === source.id) continue;
         const other = this.sources.get(sourceId);
@@ -670,10 +717,15 @@ export class StreamHub {
         let next: number;
         if (other.kind === "live") next = Math.max(other.baseFrame, cursor - rewind);
         else if (inSession <= rewind) next = inSession - rewind; // it started inside the queue: before its start
-        else if (other.loop && other.nextFrame) next = mod(cursor - rewind, other.nextFrame);
-        else next = Math.max(0, cursor - rewind);
+        else {
+          // what the sent blocks advanced it (at rate 1 this is cursor - rewind)
+          const at = positionAt(session, sourceId, position) ?? cursor - rewind * other.rate;
+          if (other.loop && other.nextFrame) next = mod(at, other.nextFrame);
+          else next = Math.min(Math.max(0, at), other.nextFrame);
+        }
         session.cursors.set(sourceId, next);
       }
+      trimHistory(session, position);
       session.framesSent -= rewind;
       session.offset = 0;
       session.cursors.set(source.id, 0);
@@ -744,7 +796,7 @@ export class StreamHub {
       // DATA never stops while it is open (§6.12, receiver inactivity timeout).
       if (source.kind === "live") return CHUNK_FRAMES;
       if (source.loop && source.nextFrame) return CHUNK_FRAMES;
-      maximum = Math.max(maximum, source.nextFrame - cursor);
+      maximum = Math.max(maximum, outputFramesLeft(source, cursor));
     }
     return Math.min(CHUNK_FRAMES, Math.max(0, maximum));
   }
@@ -755,6 +807,9 @@ export class StreamHub {
     // One motor: the receiver plays (L+R)/2, so pan is not applied and both
     // channels carry the same mix (§6.15). Unknown (no CAPS) keeps pan.
     const mono = session.endpoint.hapticChannels === 1;
+    const starts = new Map<string, [number, number]>();
+    session.history.push({ start: session.framesSent, frames, starts });
+    if (session.history.length > HISTORY_BLOCKS) session.history.shift();
     for (const [sourceId, initialCursor] of [...session.cursors]) {
       const source = this.sources.get(sourceId);
       if (!source) { finished.add(sourceId); continue; }
@@ -767,6 +822,15 @@ export class StreamHub {
       const stepRight = (rightGain - right0) / frames;
       const ramp = stepLeft !== 0 || stepRight !== 0;
       let cursor = source.kind === "live" ? Math.max(initialCursor, source.baseFrame) : initialCursor;
+      // §5.11: the rate is fixed for this block; a live source is never resampled.
+      const rate = source.kind === "finite" ? source.rate : 1;
+      if (source.kind === "finite") starts.set(sourceId, [initialCursor, rate]);
+      if (rate !== 1 || !Number.isInteger(cursor)) {
+        cursor = mixResampled(mixed, source, cursor, rate, frames, mono, left0, right0, leftGain, rightGain, stepLeft, stepRight, ramp);
+        session.cursors.set(sourceId, cursor);
+        if (!source.loop && cursor >= source.nextFrame) finished.add(sourceId);
+        continue;
+      }
       for (let frame = 0; frame < frames; frame++) {
         // Before its start (re-splice moved it back): silence until frame 0.
         if (cursor < 0) {
@@ -928,6 +992,103 @@ function parkOf(session: EndpointSession): ParkedSession {
 function pickReason(reasons: readonly DeferredReason[]): DeferredReason {
   for (const reason of DEFERRED_PRIORITY) if (reasons.includes(reason)) return reason;
   return "NoResolvedEndpoint";
+}
+
+/** A playback rate in 0.25..4 (missing or NaN = 1). */
+export function clampPlaybackRate(rate: number | undefined): number {
+  const value = rate ?? 1;
+  if (Number.isNaN(value)) return 1;
+  return clamp(value, MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE);
+}
+
+/** Output frames until a finite source's read position reaches its end. */
+function outputFramesLeft(source: Source, cursor: number): number {
+  if (cursor < 0) return -cursor + outputFramesLeft(source, 0);
+  const remaining = source.nextFrame - cursor;
+  if (remaining <= 0) return 0;
+  if (source.rate === 1 && Number.isInteger(cursor)) return remaining;
+  return Math.ceil(remaining / source.rate);
+}
+
+/**
+ * Add `frames` output frames of a finite source read from `position` at `rate`
+ * (linear interpolation of the two neighbouring frames, §5.11) and return the
+ * read position after them. A loop wraps by the source length and interpolates
+ * its last frame into its first; a finite source stops at its end and never
+ * interpolates past its last frame. A negative position is a silent lead-in of
+ * that many output frames.
+ */
+function mixResampled(
+  mixed: Float64Array,
+  source: Source,
+  position: number,
+  rate: number,
+  frames: number,
+  mono: boolean,
+  left0: number,
+  right0: number,
+  leftGain: number,
+  rightGain: number,
+  stepLeft: number,
+  stepRight: number,
+  ramp: boolean,
+): number {
+  const samples = source.samples;
+  const total = source.nextFrame;
+  for (let frame = 0; frame < frames; frame++) {
+    if (position < 0) {
+      position++;
+      continue;
+    }
+    if (position >= total) {
+      if (!source.loop || !total) break;
+      position %= total;
+    }
+    const i0 = Math.floor(position);
+    const frac = position - i0;
+    let left = samples[i0 * 2];
+    let right = samples[i0 * 2 + 1];
+    if (frac !== 0) {
+      const i1 = i0 + 1 < total ? i0 + 1 : source.loop ? 0 : i0;
+      left += (samples[i1 * 2] - left) * frac;
+      right += (samples[i1 * 2 + 1] - right) * frac;
+    }
+    if (mono) left = right = (left + right) / 2;
+    const gainLeft = ramp ? left0 + stepLeft * (frame + 1) : leftGain;
+    const gainRight = ramp ? right0 + stepRight * (frame + 1) : rightGain;
+    mixed[frame * 2] += left * gainLeft;
+    mixed[frame * 2 + 1] += right * gainRight;
+    position += rate;
+  }
+  return position;
+}
+
+/**
+ * A finite source's read position at output frame `position` of `session`
+ * (re-splice, §6.14), from the DATA block that holds that frame; undefined
+ * without a record of it.
+ */
+function positionAt(session: EndpointSession, sourceId: string, position: number): number | undefined {
+  for (let i = session.history.length - 1; i >= 0; i--) {
+    const block = session.history[i];
+    if (block.start + block.frames <= position) return undefined;
+    if (block.start > position) continue;
+    const begun = block.starts.get(sourceId);
+    if (!begun) return undefined;
+    const [cursor, rate] = begun;
+    const k = position - block.start;
+    if (cursor >= 0) return cursor + rate * k;
+    // a silent lead-in of -cursor output frames, then reading from frame 0
+    return k < -cursor ? cursor + k : (k + cursor) * rate;
+  }
+  return undefined;
+}
+
+/** Forget the blocks a re-splice re-sends from output frame `position`. */
+function trimHistory(session: EndpointSession, position: number): void {
+  session.history = session.history.filter((block) => block.start < position);
+  const last = session.history[session.history.length - 1];
+  if (last && last.start + last.frames > position) last.frames = position - last.start;
 }
 
 function mod(value: number, modulus: number): number {

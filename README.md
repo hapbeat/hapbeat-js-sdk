@@ -183,6 +183,10 @@ All events take `pan` (-1 = left only, 0 = centre, +1 = right only). Fire events
 it on-device; streamed sources apply it before endpoint mixing:
 `hb.play("sample-kit.sine_100hz", { pan: -1 })`.
 
+Streamed (clip) sources also take `playbackRate` (0.25..4, default 1): frequency and
+length change together, and the Playback can change it while it plays:
+`const rain = hb.playStream("rain.loop", { playbackRate: 1.5 }); rain.playbackRate = 0.8;`
+
 Matching is **positional**: segment *i* of the target is compared with segment
 *i* of the device address, `*` stands for one **whole** segment (`pos_*` is
 compared literally — use `player_1/*`), and a short target front-matches.
