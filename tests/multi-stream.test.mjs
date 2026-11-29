@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { StreamHub } from "../dist/stream.js";
+import { StreamHub, toSendGain } from "../dist/stream.js";
 
 function monoPcm(value, frames) {
   const data = new Uint8Array(frames * 2);
@@ -207,5 +207,22 @@ test("enabling loop clears per-endpoint completion exclusions", () => {
   assert.equal(source.completedEndpoints.size, 1);
   playback.loop = true;
   assert.equal(source.completedEndpoints.size, 0);
+  hub.close();
+});
+
+test("gain has no upper cap: >= 0 as is, NaN / infinity / negative as 0", () => {
+  assert.equal(toSendGain(1.5), 1.5);
+  assert.equal(toSendGain(0.5), 0.5);
+  assert.equal(toSendGain(-0.2), 0);
+  assert.equal(toSendGain(Number.NaN), 0);
+  assert.equal(toSendGain(Number.POSITIVE_INFINITY), 0);
+  const hub = new StreamHub(new StreamSink());
+  const playback = hub.playPcm(monoPcm(1000, 64), { target: "p1", gain: 2 });
+  assert.equal(playback.gain, 2);
+  playback.gain = 3;
+  assert.equal(playback.gain, 3);
+  playback.gain = -1;
+  assert.equal(playback.gain, 0);
+  playback.stop();
   hub.close();
 });

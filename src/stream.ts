@@ -148,7 +148,7 @@ class PlaybackHandle implements StreamPlayback {
   get deferredReason(): DeferredReason | undefined { return this._deferredReason; }
   get gain(): number { return this._gain; }
   set gain(value: number) {
-    this._gain = clamp(value, 0, 1);
+    this._gain = toSendGain(value);
     this.hub.setSourceProperty(this.id, "gain", this._gain);
   }
   get pan(): number { return this._pan; }
@@ -324,7 +324,7 @@ export class StreamHub {
   ): Source {
     if (this.closed) throw new Error("StreamHub is closed");
     const id = `stream-${++this.nextId}`;
-    const gain = clamp(opts.gain ?? 1, 0, 1);
+    const gain = toSendGain(opts.gain ?? 1);
     const pan = clamp(opts.pan ?? 0, -1, 1);
     const loop = forceNoLoop ? false : Boolean(opts.loop);
     const playback = new PlaybackHandle(this, id, gain, pan, loop);
@@ -652,4 +652,14 @@ function saturatePcm16(value: number): number {
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.max(minimum, Math.min(maximum, value));
+}
+
+/**
+ * The gain as it goes on the wire (PLAY) or onto the mixed PCM (stream): the
+ * value itself when it is finite and >= 0, otherwise 0. No upper cap: 1 = the
+ * authored strength, above 1 is louder. A PLAY and a stream at the same gain
+ * play equally loud (contracts message-format.md, PLAY "gain の範囲").
+ */
+export function toSendGain(value: number): number {
+  return Number.isFinite(value) && value >= 0 ? value : 0;
 }

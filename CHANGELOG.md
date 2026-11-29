@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 変更（Changed）
+
+- 送る強さを 1 で頭打ちにしないようにしました（contracts の PLAY「gain の範囲」）。`play()`（fire・clip の両方）、`playStream()`・`streamPcm()`・`openStream()`、`StreamPlayback.gain` は 0 以上の有限の値をそのまま使い、NaN・無限・負は 0 にします（これまで NaN はそのまま通っていました）。1 = Kit で決めた大きさで、1 を超えるとそれより大きくなります。ストリームの和は従来どおりミックスのリミッターを通ります。
+
 ## [0.4.0] - 2026-10-17
 
 ### 追加（Added）

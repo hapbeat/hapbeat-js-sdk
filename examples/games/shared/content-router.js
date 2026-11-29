@@ -24,6 +24,8 @@ import { EventMap, parseWav } from "@hapbeat/sdk";
 import { CONTENT } from "./event-content.js";
 
 const clamp01 = (g) => (g < 0 ? 0 : g > 1 ? 1 : g);
+// Haptic strength as sent: >= 0, no upper cap (1 = the kit's strength; contracts PLAY "gain の範囲").
+const sendGain = (g) => (Number.isFinite(g) && g >= 0 ? g : 0);
 const clampPan = (p) => (p < -1 ? -1 : p > 1 ? 1 : p);
 const asArray = (v) => (v == null ? [] : Array.isArray(v) ? v : [v]); // kitEvent / audio.file may be a list
 const pick = (a) => a[(Math.random() * a.length) | 0];                 // one variant per fire (footsteps etc.)
@@ -119,7 +121,7 @@ export class ContentRouter {
       const id = pick(ready); // random variant (e.g. footstep-0 / footstep-1)
       const wav = this.hapticPcm.get(id);
       const def = this.kit.get(id);
-      const gain = clamp01((b.gain ?? 1) * (opts.gain ?? 1) * (def?.intensity ?? 1));
+      const gain = sendGain((b.gain ?? 1) * (opts.gain ?? 1) * (def?.intensity ?? 1));
       const pan = b.directional ? clampPan(opts.pan ?? 0) : 0;
       this.bridge.streamPcm(this._panClip(wav, pan, gain), { channels: 2, sampleRate: wav.sampleRate, gain: 1, target: opts.target ?? b.target });
       return true;

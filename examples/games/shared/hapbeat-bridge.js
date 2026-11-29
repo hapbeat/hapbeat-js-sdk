@@ -13,7 +13,9 @@ import { CONTENT, buildHaptic } from "./event-content.js";
 import { AudioBank } from "./audio.js";
 import { stereoBlip } from "./synth.js";
 
-const clamp01 = (g) => (g < 0 ? 0 : g > 1 ? 1 : g);
+// Event strength: >= 0, no upper cap (1 = the kit's strength; contracts PLAY "gain の範囲").
+// The synth blip and the audio paths keep their own 0..1 limits downstream.
+const sendGain = (g) => (Number.isFinite(g) && g >= 0 ? g : 0);
 const clampPan = (p) => (p < -1 ? -1 : p > 1 ? 1 : p);
 
 export class ArcadeBridge {
@@ -103,7 +105,7 @@ export class ArcadeBridge {
       console.warn(`[arcade] unknown event "${name}"`);
       return;
     }
-    const gain = clamp01(opts.gain ?? ev.haptic?.gain ?? 0.8);
+    const gain = sendGain(opts.gain ?? ev.haptic?.gain ?? 0.8);
     const pan = clampPan(opts.pan ?? 0);
     const wantHaptic = opts.haptic !== false;
     const wantAudio = opts.audio !== false;

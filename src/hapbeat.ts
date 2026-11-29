@@ -16,13 +16,13 @@
 import type { EventDef, EventMap } from "./eventmap.js";
 import {
   StreamHub,
+  toSendGain,
   type LiveStreamHandle,
   type StreamPlayback,
 } from "./stream.js";
 import { parseWav, type WavPcm } from "./wav.js";
 import type { Device, HapbeatOptions, Transport } from "./types.js";
 
-const clamp01 = (g: number): number => (g < 0 ? 0 : g > 1 ? 1 : g);
 const clampPan = (pan: number): number => (pan < -1 ? -1 : pan > 1 ? 1 : pan);
 let nextPendingPlaybackId = 0;
 
@@ -35,7 +35,7 @@ class PendingStreamPlayback implements StreamPlayback {
   private _loop: boolean;
 
   constructor(gain: number, pan: number, loop: boolean, private readonly onStop: () => void) {
-    this._gain = clamp01(gain);
+    this._gain = toSendGain(gain);
     this._pan = clampPan(pan);
     this._loop = loop;
   }
@@ -44,7 +44,7 @@ class PendingStreamPlayback implements StreamPlayback {
   get deferredReason() { return this.inner?.deferredReason; }
   get gain() { return this.inner?.gain ?? this._gain; }
   set gain(value: number) {
-    this._gain = clamp01(value);
+    this._gain = toSendGain(value);
     if (this.inner) this.inner.gain = this._gain;
   }
   get pan() { return this.inner?.pan ?? this._pan; }
@@ -150,10 +150,12 @@ export class Hapbeat {
    *  - fire event → PLAY command (device plays its installed clip)
    *  - clip event → the SDK streams the event's WAV over UDP
    * `gain` overrides the per-event default; otherwise the manifest intensity is used.
+   * `gain` is >= 0 with no upper cap (1 = the kit's strength, above 1 is louder)
+   * and is treated the same way in both modes.
    */
   play(eventId: string, opts: PlayOpts = {}): void {
     const def = this.eventMap?.get(eventId);
-    const gain = clamp01(opts.gain ?? def?.intensity ?? 1.0);
+    const gain = toSendGain(opts.gain ?? def?.intensity ?? 1.0);
     const target = opts.target ?? this.defaultTarget;
     if (def?.streaming) {
       void this.playStream(eventId, opts);
@@ -182,7 +184,7 @@ export class Hapbeat {
     return this.streamHub.playPcm(pcm, {
       sampleRate: opts.sampleRate ?? 16000,
       channels: opts.channels ?? 1,
-      gain: clamp01(opts.gain ?? 1.0),
+      gain: toSendGain(opts.gain ?? 1.0),
       pan: opts.pan ?? 0,
       loop: opts.loop ?? false,
       target: opts.target ?? this.defaultTarget,
@@ -256,7 +258,7 @@ export class Hapbeat {
     return this.streamHub.openLive({
       sampleRate: opts.sampleRate ?? 16000,
       channels: opts.channels ?? 1,
-      gain: clamp01(opts.gain ?? 1.0),
+      gain: toSendGain(opts.gain ?? 1.0),
       pan: opts.pan ?? 0,
       target: opts.target ?? this.defaultTarget,
     });
@@ -272,7 +274,7 @@ export class Hapbeat {
       console.warn(`[hapbeat] "${eventId}" is not a stream event`);
       return null;
     }
-    const gain = clamp01(opts.gain ?? def.intensity ?? 1.0);
+    const gain = toSendGain(opts.gain ?? def.intensity ?? 1.0);
     const target = opts.target ?? this.defaultTarget;
     const pan = opts.pan ?? 0;
     const cached = this.clipCache.get(eventId);

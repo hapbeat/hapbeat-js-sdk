@@ -35,7 +35,7 @@ ESM-only (`"type": "module"`). The **browser** path also needs the helper daemon
 import { connect } from "@hapbeat/sdk";
 
 const hb = await connect({ appName: "MyApp" }); // opens the UDP socket + keep-alive
-hb.play("sample-kit.sine_100hz", { gain: 0.3 });           // fire by event id (gain 0..1)
+hb.play("sample-kit.sine_100hz", { gain: 0.3 });           // fire by event id (gain >= 0, 1 = kit strength)
 hb.play("sample-kit.sine_100hz");                          // gain omitted → kit/EventMap baseline
 hb.stopAll();
 await hb.close();

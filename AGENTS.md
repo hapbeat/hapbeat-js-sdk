@@ -55,7 +55,7 @@ npm install @hapbeat/sdk
 import { connect } from "@hapbeat/sdk";
 
 const hb = await connect({ appName: "MyApp" }); // opens the UDP socket + keep-alive
-hb.play("sample-kit.sine_100hz", { gain: 0.3 });           // gain 0..1; fire by event id
+hb.play("sample-kit.sine_100hz", { gain: 0.3 });           // gain >= 0 (1 = kit strength); fire by event id
 hb.play("sample-kit.sine_100hz");                          // gain omitted -> EventMap/kit baseline
 hb.stopAll();
 await hb.close();
@@ -241,7 +241,9 @@ helper (immediate playback only).
   Hapbeat LAN's NIC has the route.
 - **Nothing buzzes but `discover` finds the device** → the event id is not in the
   deployed kit (#1 cause), or `target` doesn't match (try `""`).
-- **`gain` is absolute 0..1** and is clamped on the SDK side.
+- **`gain` is an absolute value >= 0 with no upper cap** (1 = the kit's
+  strength, above 1 is louder; NaN / infinity / negative become 0). Fire and
+  clip events treat it the same way.
 - **Lifecycle**: always `await hb.close()` — it tells the device the app left and
   stops all logical sources and closes endpoint sessions.
 - **clipBase + clipLoader**: clip mode needs `clipBase` pointing at the WAVs (Node:
